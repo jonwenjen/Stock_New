@@ -262,6 +262,9 @@ def max_pain(strikes: dict[float, tuple[float, float]]) -> float | None:
     return min(ks, key=pay)
 
 
+WALL_BAND = (0.8, 1.2)  # strikes considered for the call / put walls, as multiples of the index
+
+
 def option_walls(rows: list[dict], after: dt.date, spot: float, contract: str = "TXO") -> list[dict]:
     """Largest call / put open interest per expiry that is still alive after `after`.
 
@@ -287,8 +290,10 @@ def option_walls(rows: list[dict], after: dt.date, spot: float, contract: str = 
     out = []
     for exp, code in chosen:
         strikes = {k: (c, p) for k, (c, p) in book[code].items() if c or p}
-        above = {k: v[0] for k, v in strikes.items() if k >= spot * 0.99 and v[0]}
-        below = {k: v[1] for k, v in strikes.items() if k <= spot * 1.01 and v[1]}
+        # walls only within 20% of the index: a monthly listed before a 20% fall keeps far strikes whose open
+        # interest is stale positioning, not support or resistance (review 2026-12-01, P0-6)
+        above = {k: v[0] for k, v in strikes.items() if spot * 0.99 <= k <= spot * WALL_BAND[1] and v[0]}
+        below = {k: v[1] for k, v in strikes.items() if spot * WALL_BAND[0] <= k <= spot * 1.01 and v[1]}
         if not above or not below:
             continue
         out.append({"code": code, "expiry": exp.isoformat(), "monthly": len(code) == 6,

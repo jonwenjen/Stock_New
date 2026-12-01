@@ -1829,7 +1829,8 @@ def main() -> int:  # noqa: C901, PLR0912, PLR0915 - a linear pipeline reads bes
     mkt = safe("市場安全（風險分數、週期、連動、準確度）", lambda: build_market(
         frames, tframes, stocks, meta, flows, lead, tw_flow, records, tactical_prev, indices_out,
         trading_days[-1], today), None) or read_json(DATA / "market.json", {})
-    narrative = build_narrative(indices_out, tw_flow, picks, bullish, bearish, (mkt or {}).get("risk"))
+    narrative = build_narrative(indices_out, tw_flow, picks, bullish, bearish, (mkt or {}).get("risk"),
+                                (mkt or {}).get("futures"))
     # ---- 8e. review 2026-11-14d: factor check, the ranking by market phase, the market-wide industry table,
     # what happened after podcast mentions, and the divergence flags archived for their test
     fcheck = safe("因子體檢（各因子之後 5／10／20 日的排序能力）",
@@ -2125,8 +2126,11 @@ def portfolio_panel(picks: list[dict], records: list[dict], tframes: dict, frame
     if len(parts) == 2:
         rets = pd.concat([p[1] for p in parts], axis=1)
         w = np.concatenate([p[0] * p[2] for p in parts])
-        both = research.portfolio_risk(rets, w, frames["TWII"]["close"].pct_change())
+        both = research.portfolio_risk_weekly(rets, w)
         if both:
+            # each half against its own index: a US pick has no same-day beta to the TAIEX
+            if out.get("TW", {}).get("beta") is not None and out.get("US", {}).get("beta") is not None:
+                both["beta"] = round(0.6 * out["TW"]["beta"] + 0.4 * out["US"]["beta"], 2)
             out["ALL"] = both
     return out
 
@@ -3364,7 +3368,7 @@ def half_up(x: float, nd: int = 0, scale: int = 1) -> int | float:
 
 
 def build_narrative(indices: list[dict], fl: dict, picks: list[dict], bull: list[dict],
-                    bear: list[dict], mkt_risk: dict | None = None) -> list[dict]:
+                    bear: list[dict], mkt_risk: dict | None = None, fut_mkt: dict | None = None) -> list[dict]:
     """Rule-based weekly reading - always available, no LLM involved."""
     by = {i["symbol"]: i for i in indices}
     out = []
@@ -3404,10 +3408,16 @@ def build_narrative(indices: list[dict], fl: dict, picks: list[dict], bull: list
                 txt += "外資賣、融資增，籌碼由法人流向散戶，須提防多殺多。"
             elif (fl.get("margin_chg5") or 0) < -0.02 and fl["foreign_5d"] > 0:
                 txt += "融資減、外資買，籌碼趨於安定。"
-        fut = fl.get("futures")
+        # the market page's futures block (TAIFEX CSV history) carries trusts and the three-group total;
+        # the daily OpenAPI figure has the foreign position only. A missing figure is left out, never shown as 0.
+        fut = fut_mkt if (fut_mkt or {}).get("net_oi") is not None else fl.get("futures")
         if fut and fut.get("net_oi") is not None:
-            txt += (f"台指期外資淨未平倉 {fut['net_oi']:+,.0f} 口、投信 {fut.get('trust_oi') or 0:+,.0f} 口、三大法人合計 "
-                    f"{fut.get('all_oi') or 0:+,.0f} 口（外資空單多為投信槓桿 ETF 多單的對手）。")
+            bits = [f"台指期外資淨未平倉 {fut['net_oi']:+,.0f} 口"]
+            if fut.get("trust_oi") is not None:
+                bits.append(f"投信 {fut['trust_oi']:+,.0f} 口")
+            if fut.get("all_oi") is not None:
+                bits.append(f"三大法人合計 {fut['all_oi']:+,.0f} 口")
+            txt += "、".join(bits) + ("（外資空單多為投信槓桿 ETF 多單的對手）" if fut.get("trust_oi") is not None else "") + "。"
         if fl.get("breadth") is not None:
             txt += f"觀察名單站上季線的比例 {half_up(fl['breadth'], scale=100)}%。"
         out.append({"title": "籌碼面", "text": txt})

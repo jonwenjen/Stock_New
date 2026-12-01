@@ -55,6 +55,18 @@ def stale_numbers(text: str, rec: dict) -> list[str]:
     return errs
 
 
+def mixed_markets(text: str, records: dict[str, dict]) -> list[str]:
+    """A US name listed under a Taiwan market label ("上櫃的意藍與麥當勞") reads as if it traded in Taipei."""
+    errs = []
+    for r in records.values():
+        name = r.get("name") or ""
+        if r.get("market") != "US" or len(name) < 2 or name not in text:
+            continue
+        if re.search(r"(?:上櫃|上市|台股)的[^，。；：！？\n]{0,20}?(?:與|和|及|、)" + re.escape(name), text):
+            errs.append(f"{name} (US) is listed under a Taiwan market label; name its market separately")
+    return errs
+
+
 def validate(ai: dict, data_date: str, hot_symbols: list[str], need_fund: bool = False,
              digest_sha: str | None = None, records: dict[str, dict] | None = None) -> list[str]:
     """Return a list of problems; empty means the file is fit to publish."""
@@ -93,6 +105,8 @@ def validate(ai: dict, data_date: str, hot_symbols: list[str], need_fund: bool =
     for phrase in BANNED:
         if phrase in blob:
             errs.append(f"retired wording found: {phrase}")
+    if records:
+        errs += mixed_markets(market, records)
     for marker in ("TODO", "TBD", "XXX"):
         if marker in blob:
             errs.append(f"placeholder text found: {marker}")

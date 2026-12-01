@@ -121,6 +121,11 @@ def investor_13f(cik: int) -> dict | None:
         tables.append(parse_13f(http.get_text(url)) if url else {})
     res = diff_13f(tables[0], tables[1] if len(tables) > 1 else {})
     res.update({"filed": rec["filingDate"][idx[0]], "period": rec["reportDate"][idx[0]]})
+    # a 13F-NT newer than the last 13F-HR: another manager now reports these holdings (Pershing Square
+    # moved to PERSHING SQUARE INC. in 2026), so what is shown here has stopped updating
+    nt = [rec["filingDate"][i] for i, f in enumerate(rec["form"]) if f == "13F-NT"]
+    if nt and max(nt) > res["filed"]:
+        res["nt_after"] = max(nt)
     return res
 
 

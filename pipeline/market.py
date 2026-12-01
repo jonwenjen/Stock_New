@@ -276,8 +276,19 @@ def risk_parts(x: dict) -> list[dict]:
         "intl": None if None in (g("soxx_r20"), g("ndq_r20"), g("fx_r20")) else float(intl_risk(g("soxx_r20"), g("ndq_r20"), g("fx_r20"))),
         "liquidity": None if g("liq_chg13") is None else float(liquidity_risk(g("liq_chg13"))),
     }
-    return [{"key": k, "name": name, "weight": w, "risk": round(vals[k], 1)}
-            for k, name, w in RISK_PARTS if vals[k] is not None]
+    parts = [{"key": k, "name": name, "weight": w, "risk": round(vals[k], 1)}
+             for k, name, w in RISK_PARTS if vals[k] is not None]
+    # the share each component actually carries today (the total is renormalised over the parts with data),
+    # rounded so the shown shares add up to exactly 100
+    tot = sum(p["weight"] for p in parts)
+    if tot:
+        raw = [p["weight"] * 100 / tot for p in parts]
+        pct = [int(x) for x in raw]
+        for i in sorted(range(len(raw)), key=lambda i: -(raw[i] - pct[i]))[:100 - sum(pct)]:
+            pct[i] += 1
+        for p, v in zip(parts, pct):
+            p["share"] = v
+    return parts
 
 
 def risk_total(parts: list[dict]) -> float | None:

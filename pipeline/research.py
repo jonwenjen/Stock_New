@@ -147,6 +147,24 @@ def portfolio_risk(rets: pd.DataFrame, weights: np.ndarray, bench: pd.Series) ->
             "avg_corr": None if avg_corr is None else round(avg_corr, 2)}
 
 
+def portfolio_risk_weekly(rets: pd.DataFrame, weights: np.ndarray, weeks: int = 52) -> dict | None:
+    """Risk of a portfolio that spans markets in different time zones (review 2026-12-01, quant).
+    Daily returns of a Taipei and a New York close are taken half a day apart, and holidays differ,
+    so same-day covariance understates how the two halves move together. Weekly compounded returns
+    (Friday to Friday) line both up; volatility and correlation come from the last `weeks` weeks."""
+    rets = rets.dropna(how="all").fillna(0.0)
+    wk = ((1 + rets).resample("W-FRI").prod() - 1).iloc[:-1].tail(weeks)  # the current week is incomplete
+    if len(wk) < 26 or not len(weights):
+        return None
+    cov = wk.cov().to_numpy() * 52
+    vol = float(np.sqrt(weights @ cov @ weights))
+    corr = wk.corr().to_numpy()
+    n = len(weights)
+    avg_corr = float((np.nansum(corr) - np.trace(np.nan_to_num(corr))) / (n * (n - 1))) if n > 1 else None
+    return {"n": n, "vol": round(vol, 4), "loss95_1m": round(float(-1.645 * vol * np.sqrt(21 / 252)), 4),
+            "avg_corr": None if avg_corr is None else round(avg_corr, 2), "basis": "weekly", "weeks": len(wk)}
+
+
 def worst_windows(close: pd.Series, n: int = 5, days: int = 20, gap: int = 40) -> list[tuple[pd.Timestamp, pd.Timestamp]]:
     """The n worst `days`-session returns of a series, no two ending within `gap` sessions of each other."""
     close = close.dropna()

@@ -115,6 +115,11 @@ def locate(rx: re.Pattern, ep: dict, unique: set[str]) -> dict:
     return {"kind": "notes", "at": None, "text": clean(hit, 60)}
 
 
+# Phrases that contain an alias but are not the company (the Amazon river is not AMZN).
+NOT_COMPANY = ("亞馬遜河", "亞馬遜雨林", "亞馬遜流域", "亞馬遜叢林", "Amazon River", "Amazon river",
+               "Amazon rainforest", "Amazon Rainforest", "Amazon basin", "Amazon Basin")
+
+
 def build_matchers(names: dict[str, list[str]]) -> dict[str, re.Pattern]:
     """names: symbol -> list of aliases. Latin aliases need word boundaries; CJK do not."""
     out = {}
@@ -124,7 +129,8 @@ def build_matchers(names: dict[str, list[str]]) -> dict[str, re.Pattern]:
             a = a.strip()
             if len(a) < 2:
                 continue
-            parts.append(rf"(?<![A-Za-z0-9]){re.escape(a)}(?![A-Za-z0-9])" if a.isascii() else re.escape(a))
+            skip = "".join(rf"(?!{re.escape(x[len(a):])})" for x in NOT_COMPANY if x.startswith(a) and len(x) > len(a))
+            parts.append(rf"(?<![A-Za-z0-9]){re.escape(a)}(?![A-Za-z0-9]){skip}" if a.isascii() else re.escape(a) + skip)
         if parts:
             out[sym] = re.compile("|".join(parts))
     return out

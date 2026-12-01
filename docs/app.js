@@ -147,7 +147,8 @@
   // A yield's change reads in basis points (+2.41% of 4.9% is +12bp, not +2.41 points).
   const chgText = (i, c, d) => (/10Y/.test(i.symbol) && ok(c) ? signed(i.close * c / (1 + c) * 100, 0) + "bp" : pct(c, d));
   const rankCol = { key: "1", label: "同市場排名", left: true, val: (r) => (r.rank ? r.rank[0] / r.rank[1] : null), cell: (r) => h("span", { class: "num small" }, r.rank ? rankText(r) : "–") };
-  const musd = (v) => (ok(v) ? "US" + "\u0024" + num(v / 1e6, 1) + "M" : "–");
+  const riskLevelOf = (v) => (v < 30 ? "低" : v < 50 ? "中等" : v < 70 ? "偏高" : "高");  // market.RISK_LEVELS
+  const musd = (v) => (!ok(v) ? "–" : Math.abs(v) >= 1e6 ? "US" + "\u0024" + num(v / 1e6, 1) + "M" : "US" + "\u0024" + nf(0).format(Math.round(v / 1e3)) + "K");
   const relText = (r, h1 = "1m") => {
     const f = (r.horizons || {})[h1];
     if (!f) return null;
@@ -162,6 +163,12 @@
     return [d.new ? h("span", { class: "chip mk" }, "NEW") : d.move ? h("span", { class: "chip " + (d.move > 0 ? "add" : "cut") }, (d.move > 0 ? "↑" : "↓") + Math.abs(d.move)) : null,
       d.weeks >= 2 ? h("span", { class: "chip" }, `連續 ${d.weeks} 週`) : null];
   };
+  // replaceChildren()/append() print a null argument as the text "null": every optional section on this
+  // site is written `cond ? node : null`, so drop empties once here instead of at each of the ~30 call sites.
+  for (const fn of ["replaceChildren", "append", "prepend"]) {
+    const orig = Element.prototype[fn];
+    Element.prototype[fn] = function (...kids) { return orig.apply(this, kids.flat(Infinity).filter((k) => k != null && k !== false)); };
+  }
   const bySymbol = new Map();
   let libP = null;
   const chartLib = () => libP || (libP = new Promise((resolve, reject) => {
@@ -348,7 +355,9 @@
     const root = h("div", { class: "stack" }, h("div", { class: "chart-bar" }, seg, legend), readout, box, note);
 
     const chart = LightweightCharts.createChart(box, { ...themeOpts(), autoSize: true,
-      handleScale: { axisPressedMouseMove: false }, localization: { locale: "zh-TW" } });
+      // the wheel scrolls the page (and the drawer); zoom with the range buttons, a drag or a pinch
+      handleScroll: { mouseWheel: false, pressedMouseMove: true, horzTouchDrag: true, vertTouchDrag: false },
+      handleScale: { mouseWheel: false, pinch: true, axisPressedMouseMove: false }, localization: { locale: "zh-TW" } });
     const candle = chart.addCandlestickSeries({ priceLineVisible: false });
     const navLine = chart.addLineSeries({ lineWidth: 2, priceLineVisible: false }); // funds: one NAV a day, no candles
     const vol = chart.addHistogramSeries({ priceScaleId: "vol", priceFormat: { type: "volume" }, priceLineVisible: false, lastValueVisible: false });
@@ -833,6 +842,7 @@
     return h("div", { class: "stack" },
       h("div", { class: "row" }, h("b", {}, `${o.expiry.slice(5).replace("-", "/")} 結算${o.monthly ? "（月選）" : "（週選）"}`),
         h("span", { class: "small muted" }, `賣權最大 ${num(o.put_wall, 0)}・買權最大 ${num(o.call_wall, 0)}・Max Pain ${num(o.max_pain, 0)}`)),
+      h("p", { class: "chart-note" }, "賣權最大只看指數以下、買權最大只看指數以上，而且都在指數上下 20% 以內：指數上方的賣權已是價內，不是支撐；離指數太遠的履約價多是指數大幅變動前留下的部位。"),
       h("div", { class: "ladder" }, h("div", { class: "lr head" }, h("span", { class: "p" }, "賣權未平倉（口）"), h("span", { class: "k" }, "履約價"), h("span", { class: "c" }, "買權未平倉（口）")), rows));
   }
   const REGIME = { risk_on: ["風險偏好", "rk0", "信用利差仍窄、半導體領漲：股市拉回較可能是買點，可維持股票型與科技型部位。"],
@@ -866,7 +876,7 @@
               h("div", {}, "參考持股水位 ", h("b", {}, R.exposure), h("span", { class: "small muted" }, "（經驗法則，未經驗證）")),
               h("div", { class: "small muted" }, `市場週期：${G.name}（第 ${G.days} 個交易日）`)), "#safety", "看組成與歷史回檔機率"),
             step("2", "要先留意的警報", warn.length ? h("ul", { class: "why" }, warn.slice(0, 4).map((a) => h("li", { class: "con" }, a.title)),
-              warn.length > 4 ? h("li", { class: "muted" }, `另有 ${warn.length - 4} 項`) : null) : h("p", { class: "muted" }, `目前沒有警戒等級的警報（留意 ${MK.alerts.filter((a) => a.level === 1).length} 項）。`), "#safety", `全部 ${MK.alerts.length} 項警報`),
+              warn.length > 4 ? h("li", { class: "muted" }, `另有 ${warn.length - 4} 項`) : null) : h("p", { class: "muted" }, `目前沒有警戒等級的警報（留意 ${MK.alerts.filter((a) => a.level === 1).length} 項）。`), "#safety", `全部 ${MK.alerts.length} 項警報（警戒 ${warn.length}・留意 ${MK.alerts.length - warn.length}）`),
             step("3", "本週名單的變化", h("div", { class: "stack", style: "gap:6px" },
               h("div", {}, S.picks.slice(0, 3).map((r) => r.name).join("、"), h("span", { class: "muted small" }, " 等 20 檔")),
               D.ref_date ? h("div", { class: "small" }, `較 ${D.ref_date.slice(5)} 名單：新進 ${D.new} 檔` + (D.dropped.length ? `，移出 ${D.dropped.map((x) => x.name).join("、")}` : "，沒有移出")) : h("div", { class: "small muted" }, "下次更新起顯示與上期名單的差異"),
@@ -976,6 +986,7 @@
           if (!x) return null;
           return h("div", { class: "stack", style: "gap:4px" }, h("b", {}, label),
             h("div", { class: "small" }, `β ${ok(x.beta) ? num(x.beta, 2) : "–"}・年化波動 ${num(x.vol * 100, 0)}%・平均相關 ${ok(x.avg_corr) ? num(x.avg_corr, 2) : "–"}`),
+            x.basis === "weekly" ? h("div", { class: "small muted" }, `台美收盤時間不同、休市日也不同，合計改用近 ${x.weeks} 週的週報酬計算；β 是台股對加權指數、美股對 S&P 500 各自的 β 依 60／40 加權。`) : null,
             h("div", { class: "small" }, `一個月虧損超過 ${num(-x.loss95_1m * 100, 1)}%：依過去波動估計，大約每 20 個月會遇到一次。`),
             ok(x.hi52) ? h("div", { class: "small muted" }, `距 52 週高點中位數 ${pct(x.hi52 - 1)}（全體 ${pct(x.hi52_all - 1)}）・近 60 日漲幅中位數 ${pct(x.r60)}（全體 ${pct(x.r60_all)}）`) : null,
             (x.stress || []).length ? h("div", { class: "small" }, h("b", {}, "歷史重演"), `（近 5 年 ${mk === "US" ? "SPY" : "0050"} 最差的 20 日）：`,
@@ -1071,7 +1082,7 @@
       let list = (P0.get("c") || "").split(",").filter((x) => bySymbol.has(x)).slice(0, 4);
       if (!list.length) list = compareList().filter((x) => bySymbol.has(x));
       const rows = list.map((x) => bySymbol.get(x));
-      const add = searchBox((r) => goCompare([...list, r.symbol]), { placeholder: "加入要比較的股票或 ETF（最多 4 檔）", label: "加入比較", filter: (r) => r.kind !== "fund" });
+      const add = searchBox((r) => goCompare([...list, r.symbol]), { placeholder: "加入股票或 ETF（最多 4 檔）", label: "加入比較", filter: (r) => r.kind !== "fund" });
       const F = [
         ["收盤", (r) => px(r.close)], ["週漲跌", (r) => pct(r.chg5d)], ["近一月", (r) => pct(r.r20)], ["近一季", (r) => pct(r.r60)], ["今年以來", (r) => pct(r.ytd)],
         ["同市場排名", (r) => rankText(r) || "–"], ["綜合分", (r) => (ok(r.overall) ? signed(r.overall, 2) : "–")],
@@ -1300,13 +1311,13 @@
       const more = h("button", { class: "linkish", type: "button", onclick: () => { cap.n = cap.n === 20 ? 200 : 20; redraw(); } });
       const redraw = () => { const all = filtered(); tradeTbl.setRows(all.slice(0, cap.n));
         more.textContent = cap.n === 20 ? `顯示全部 ${Math.min(all.length, 200)} 筆` : "只顯示 20 筆"; more.hidden = all.length <= 20; };
-      const q = h("input", { type: "search", id: "congress-q", placeholder: "篩選議員或代號，例如 Pelosi、NVDA", "aria-label": "篩選議員交易",
+      const q = h("input", { type: "search", id: "congress-q", placeholder: "篩選議員或代號", "aria-label": "篩選議員交易",
         oninput: () => redraw() });
       redraw();
       const ACT = { new: "新建倉", add: "加碼", cut: "減碼", hold: "持平", exit: "出清" };
       return [
         head("名人・議員・董監持股", "美國國會議員依法申報的交易、知名投資人 13F 季報持股，以及台股董監事持股與質押。申報都有時間差，請當作方向參考而非即時訊號。"),
-        h("div", { class: "grid g2 top" },
+        h("div", { class: "grid g2 top wide" },
           h("div", { class: "panel" }, h("h3", {}, "議員近 90 日交易最多的股票"), table([
             { key: "t", label: "代號", left: true, cell: (r) => h("b", { class: "num" }, r.ticker) },
             { key: "b", label: "買進筆數", val: (r) => r.buys, cell: (r) => numEl(r.buys, r.buys) },
@@ -1320,8 +1331,11 @@
         h("div", { class: "grid g2 top" }, (M.gurus || []).map((g) => h("div", { class: "panel" },
           h("div", { class: "guru-head" }, h("div", {}, h("b", {}, g.person), h("div", { class: "small muted" }, g.name)),
             h("div", { class: "small muted num" }, `${g.period} 季報・${num(g.total_value / 1e8, 0)} 億美元・${g.positions} 檔`)),
+          // 13F is due 45 days after quarter end: a period more than 135 days old means a filing was missed
+          g.nt_after || (new Date(S.data_date) - new Date(g.period)) / 864e5 > 135
+            ? h("p", { class: "small warn-text" }, g.nt_after ? `${g.nt_after} 起改由其他申報人揭露（13F-NT），這裡的持股停在 ${g.period}。` : `最新一季申報尚未取得，持股停在 ${g.period}，已落後超過一季。`) : null,
           table([
-            { key: "n", label: "持股", left: true, cell: (r) => h("span", { class: "nm-cell" }, h("b", {}, r.ticker || r.name), r.ticker ? h("span", { class: "code" }, r.name.slice(0, 18)) : null) },
+            { key: "n", label: "持股", left: true, cell: (r) => h("span", { class: "nm-cell" }, r.ticker ? h("b", {}, r.ticker) : h("span", { class: "muted", title: "SEC 申報只有 CUSIP，查不到對應的交易代號（多為海外註冊公司）" }, "代號未知"), h("span", { class: "code" }, r.name.slice(0, 24))) },
             { key: "w", label: "權重", cell: (r) => h("span", { class: "num" }, num(r.weight * 100, 1) + "%") },
             { key: "a", label: "上季動作", left: true, cell: (r) => h("span", { class: "chip " + r.action }, ACT[r.action] + (ok(r.chg) && r.action !== "hold" ? " " + pct(r.chg, 0) : "")) }],
           g.top.slice(0, 8), { onRow: (r) => bySymbol.has(r.ticker) && openDrawer(r.ticker) }),
@@ -1467,7 +1481,9 @@
 
     async watch() {
       // #watch?add=NXPI,2330.TW adds symbols from a link (a name not tracked yet waits for the next update)
-      const adds = (parseHash().p.get("add") || "").split(",").map((x) => x.trim().toUpperCase()).filter((x) => /^[A-Z0-9.^-]{1,15}$/.test(x));
+      // names are separated by "~" (fund ids such as F-B15,080 contain a comma); a plain comma list also works
+      const adds = ((parseHash().p.get("add") || "").toUpperCase().match(/F-[A-Z0-9]+(?:,\d+(?![\w.]))?|[^,~\s]+/g) || [])
+        .filter((x) => /^[A-Z0-9.^,-]{1,20}$/.test(x));
       if (adds.length) {
         adds.forEach((x) => { if (!WATCH.has(x)) toggleWatch(x); });
         history.replaceState(null, "", "#watch");  // a reload must not re-add a name removed later
@@ -1503,6 +1519,13 @@
           !rows.length ? h("div", { class: "panel empty stack", style: "align-items:center" }, h("div", {}, "還沒有自選標的"),
             h("div", { class: "small" }, "用上方搜尋框加入，或在任何個股、ETF、基金的詳細頁與表格上按 ☆。名單只存在這台裝置的瀏覽器，不會上傳。"),
             h("div", { class: "row" }, h("a", { href: "#picks" }, "從精選 20 檔挑"), h("a", { href: "#funds" }, "從基金評比挑"))) : null,
+          rows.length ? (() => {  // backup / move the list: a link that rebuilds it on any device (#watch?add=...)
+            const link = location.origin + location.pathname + "#watch?add=" + [...WATCH].map(encodeURIComponent).join("~");
+            const btn = h("button", { class: "linkish", type: "button", onclick: async () => {
+              try { await navigator.clipboard.writeText(link); btn.textContent = "已複製連結"; } catch (e) { window.prompt("複製這個連結：", link); }
+            } }, "複製自選清單連結");
+            return h("p", { class: "small muted" }, "名單只存在這台裝置。要備份或搬到手機，", btn, "，在另一台裝置打開即可加入。");
+          })() : null,
           rows.length ? h("div", { class: "stats" },
             statBox("自選股票／ETF", String(live.length), live.length ? `排名在前四分之一 ${live.filter((r) => r.rank && r.rank[0] / r.rank[1] <= 0.25).length}・後四分之一 ${live.filter((r) => r.rank && r.rank[0] / r.rank[1] > 0.75).length}` : ""),
             statBox("自選基金", String(funds.length), funds.length ? `優異或良好 ${funds.filter((r) => ["優異", "良好"].includes(r.grade)).length} 檔` : ""),
@@ -1570,7 +1593,7 @@
           tbl.setRows(FUNDS.filter((r) => state.g === "ALL" || r.group === state.g));
         } }, v)));
       const graded = FUNDS.filter((r) => ok(r.score));
-      const top = (rows) => rows.slice(0, 2).map((r) => `${r.name.slice(0, 14)}（${num(r.score, 0)}）`).join("、") || "–";
+      const top = (rows) => rows.slice(0, 2).map((r) => `${r.name}（${num(r.score, 0)}）`).join("、") || "–";
       return [
         head("基金", "台灣投資人常買的境內與境外基金。除了報酬，更重要的是這份報酬是怎麼來的：有沒有贏過同類基金與對比指數、承擔了多少波動與回檔。"),
         FUNDS.length ? h("div", { class: "stats" }, groups.map((g) => {
@@ -1642,9 +1665,9 @@
         h("div", { class: "grid g2" },
           h("div", { class: "panel stack" }, h("div", { class: "sec-head" }, h("h3", {}, "風險分數的組成", help("riskscore", "市場風險分數")), h("span", { class: "pill " + RISK_CLS[R.tone] }, `${num(R.score, 0)}・${R.name}風險`)),
             h("div", { class: "risk-parts" }, R.parts.map((p) => h("div", { class: "rp" },
-              h("div", { class: "row", style: "justify-content:space-between" }, h("b", {}, p.name, h("span", { class: "muted small" }, ` 權重 ${p.weight}%`)), h("span", { class: "num" }, num(p.risk, 0))),
+              h("div", { class: "row", style: "justify-content:space-between" }, h("b", {}, p.name, h("span", { class: "muted small" }, ` 權重 ${p.share ?? p.weight}%`)), h("span", { class: "num" }, num(p.risk, 0))),
               riskBar(p.risk), h("div", { class: "small" }, p.reading)))),
-            h("p", { class: "chart-note" }, "每項 0 代表安全、100 代表危險，依權重加權平均；缺資料的項目會被剔除。30 以下低風險、30–50 中等、50–70 偏高、70 以上高風險。參考持股水位是依風險等級給的一般性區間，不是個人化建議。")),
+            h("p", { class: "chart-note" }, "每項 0 代表安全、100 代表危險，依權重加權平均；缺資料的項目會被剔除，權重依剩下的項目重新換算成合計 100%。30 以下低風險、30–50 中等、50–70 偏高、70 以上高風險。參考持股水位是依風險等級給的一般性區間，不是個人化建議。")),
           h("div", { class: "panel stack" }, h("div", { class: "sec-head" }, h("h3", {}, "市場週期", help("cycle", "市場週期判斷")), h("span", { class: "pill " + (G.state === "bull" ? "s1" : G.state === "bear" ? "s-2" : G.state === "range" ? "s0" : "s-1") }, G.name)),
             h("div", { class: "kv" }, [["加權指數", px(G.close)], ["季線（60 日）", px(G.ma60)], ["年線（200 日）", px(G.ma200)], ["距一年高點", pct(G.drawdown)]].map(([k, v]) =>
               h("div", {}, h("div", { class: "k" }, k), h("div", { class: "v num" }, v)))),
@@ -1663,7 +1686,11 @@
           h("p", { class: "chart-note" }, "兩欄都是歷史統計：近 5 年上漲比率看全部日子；週期階段比率只看指數處在同一週期階段時之後的實際結果。兩者差距大時，代表模型的短線訊號與長期統計不一致，判斷應更保守。")) : null,
         R.series.length ? h("div", { class: "panel stack" }, h("h3", {}, "風險分數的歷史與驗證"),
           flowChart(R.series, "v", "風險分數（可回溯版）", "0–100", { line: true, digits: 0, marks: [[70, "高風險"], [30, "低風險"]] }),
-          table([{ key: "l", label: "當時的風險等級", left: true, cell: (r) => r.level }, { key: "s", label: "占比", cell: (r) => h("span", { class: "num" }, num(r.share * 100, 0) + "%") },
+          (() => {
+            const hv = R.series[R.series.length - 1].v;
+            return h("p", { class: "small" }, `今日分數 ${num(R.score, 0)}（${R.parts.length} 項）；可回溯版 ${num(hv, 0)}（${R.history_parts.length} 項，屬「${riskLevelOf(hv)}」）。下表的歷史比例是用可回溯版分等級統計的，對照時請看標「目前」的那一列。`);
+          })(),
+          table([{ key: "l", label: "當時的風險等級", left: true, cell: (r) => h("span", {}, r.level, r.level === riskLevelOf(R.series[R.series.length - 1].v) ? h("span", { class: "chip mk", style: "margin-left:6px" }, "目前") : null) }, { key: "s", label: "占比", cell: (r) => h("span", { class: "num" }, num(r.share * 100, 0) + "%") },
             { key: "d", label: "之後 20 日內跌逾 5% 的比例", cell: (r) => h("span", { class: "num" + (r.dd20 && r.dd20.n_eff < 10 ? " muted" : "") }, r.dd20 ? `${num(r.dd20.dd * 100, 0)}%（${r.dd20.n} 日` +
               (ok(r.dd20.n_eff) ? `，約 ${r.dd20.n_eff} 段獨立行情，95% 區間 ${num(r.dd20.ci[0] * 100, 0)}–${num(r.dd20.ci[1] * 100, 0)}%` : "") + "）" : "–") }], R.buckets),
             h("p", { class: "chart-note" }, "這裡只列回檔比例：各等級之後的漲跌比率並不隨分數單調變化（例如「中等」之後一季上漲的比例反而高於「低」），風險分數分辨不了報酬。"),

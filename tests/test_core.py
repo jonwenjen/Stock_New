@@ -1663,3 +1663,40 @@ def test_eia_coingecko_and_twse_openapi_parsers():
     tw = prices.parse_twse_open_index([{"Date": "1151124", "OpeningIndex": "39,000.1", "HighestIndex": "40,200.5",
                                         "LowestIndex": "38,900.0", "ClosingIndex": "40,122.35"}])
     assert tw.index[0] == pd.Timestamp("2026-11-24") and tw["close"].iloc[0] == 40122.35
+
+
+def test_mentions_skip_the_amazon_river():
+    m = media.build_matchers({"AMZN": ["亞馬遜", "Amazon"]})
+    assert media.find_mentions("亞馬遜河的駁船運量下滑", m) == []
+    assert media.find_mentions("Barges on the Amazon River", m) == []
+    assert media.find_mentions("亞馬遜財報優於預期", m) == ["AMZN"]
+    assert media.find_mentions("Amazon earnings beat", m) == ["AMZN"]
+
+
+def test_risk_part_shares_add_to_100():
+    parts = market.risk_parts({"regime": "bear", "drawdown": -0.2, "breadth": 11, "foreign20_ratio": -0.05,
+                               "maint": 1.58, "vix": 24, "oas": 3.8, "soxx_r20": -0.2, "ndq_r20": -0.05,
+                               "fx_r20": 0.01, "liq_chg13": -0.01})
+    assert sum(p["share"] for p in parts) == 100 and sum(p["weight"] for p in parts) == 90
+    assert abs(market.risk_total(parts) - sum(p["share"] * p["risk"] for p in parts) / 100) < 0.6
+
+
+def test_weekly_portfolio_risk_sees_a_lagged_comovement():
+    from pipeline import research
+    idx = pd.bdate_range("2025-01-01", periods=300)
+    rng = np.random.default_rng(3)
+    f = pd.Series(rng.normal(0, 0.012, len(idx)), index=idx)
+    tw, us = f, f.shift(1).fillna(0.0)  # the same shock, one session later in New York
+    rets = pd.DataFrame({"tw": tw, "us": us})
+    w = np.array([0.6, 0.4])
+    daily = research.portfolio_risk(rets, w, tw)
+    weekly = research.portfolio_risk_weekly(rets, w)
+    assert daily["avg_corr"] < 0.2 < 0.6 < weekly["avg_corr"]
+    assert weekly["vol"] > daily["vol"]
+
+
+def test_check_ai_flags_us_names_under_taiwan_labels():
+    from pipeline import check_ai
+    recs = {"MCD": {"name": "麥當勞", "market": "US"}, "6658.TWO": {"name": "意藍", "market": "TW"}}
+    assert check_ai.mixed_markets("新進包括上櫃的意藍與麥當勞。", recs)
+    assert not check_ai.mixed_markets("新進包括上櫃的意藍，以及美股的麥當勞。", recs)

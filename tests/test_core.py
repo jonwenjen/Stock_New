@@ -996,6 +996,10 @@ def test_sanitize_removes_bad_bars_and_adjusts_actions():
     seam = pd.DataFrame({"open": gap, "high": gap, "low": gap, "close": gap, "volume": 1.0})
     fixed, *_ = prices.sanitize(seam.drop(idx[10]), market="TW", code="2330", calendar=idx)
     assert fixed["close"].pct_change().abs().max() < 0.105
+    rally = pd.Series([100.0, 100.0, 118.0], index=pd.DatetimeIndex(["2026-11-26", "2026-11-27", "2026-12-01"]))
+    two = pd.DataFrame({"open": rally, "high": rally, "low": rally, "close": rally, "volume": 1.0})
+    kept, _, notes2, total3 = prices.sanitize(two, market="TW", code="2330")   # 11/30 missing: two limit-ups
+    assert total3 == 1.0 and not notes2 and list(kept["close"]) == [100.0, 100.0, 118.0]
     us = pd.DataFrame({"open": 1.0, "high": 1.0, "low": 1.0, "close": 1.0, "volume": 1.0},
                       index=pd.DatetimeIndex(["2025-05-23", "2025-05-26", "2025-05-27"]))
     assert list(prices.sanitize(us, market="US")[0].index.day) == [23, 27]    # Memorial Day

@@ -18,6 +18,7 @@ import re
 from urllib.parse import quote
 from zoneinfo import ZoneInfo
 
+import numpy as np
 import pandas as pd
 
 from . import http
@@ -784,8 +785,13 @@ def sanitize(df: pd.DataFrame, *, market: str, code: str = "", calendar: pd.Date
     # 5. persistent breaks (Taiwan has hard daily limits, so these are never real moves)
     if lim:
         c = df["close"]
-        r = c / c.shift(1) - 1
-        for ts in r.index[(r.abs() > lim).to_numpy()][::-1]:
+        r = (c / c.shift(1) - 1).to_numpy()
+        # A session missing between two bars (from the stock or from the calendar itself) puts two
+        # days of limit moves side by side, so the allowed move compounds over the weekdays between.
+        d = df.index.values.astype("datetime64[D]")
+        n = np.minimum(np.r_[1, np.maximum(np.busday_count(d[:-1], d[1:]), 1)], 5)
+        broken = (r > (1 + lim) ** n - 1) | (r < (1 - lim) ** n - 1)
+        for ts in df.index[broken][::-1]:
             pos = df.index.get_loc(ts)
             f = float(df["close"].iloc[pos] / df["close"].iloc[pos - 1])
             df = adjust_before(df, ts, f)

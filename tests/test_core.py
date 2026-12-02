@@ -6,8 +6,8 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from pipeline import build, market, media, prices, scoring, twse, us_data
 from pipeline import indicators as ind
-from pipeline import market, media, prices, scoring, twse, us_data
 
 
 def make_df(prices):
@@ -1700,3 +1700,15 @@ def test_check_ai_flags_us_names_under_taiwan_labels():
     recs = {"MCD": {"name": "麥當勞", "market": "US"}, "6658.TWO": {"name": "意藍", "market": "TW"}}
     assert check_ai.mixed_markets("新進包括上櫃的意藍與麥當勞。", recs)
     assert not check_ai.mixed_markets("新進包括上櫃的意藍，以及美股的麥當勞。", recs)
+
+
+def test_taiex_months_refetch_the_previous_month_at_a_month_turn():
+    full = {"2026-09": 21, "2026-10": 22, "2026-11": 19, "2026-12": 1}
+    # 2026-12-01 run, history ending 2026-11-27: November must be asked again for 11-30.
+    assert build.taiex_months(dt.date(2026, 12, 1), {**full, "2026-12": 0}, dt.date(2026, 11, 27), 3) == ["2026-11", "2026-12"]
+    # A gap already stored (11-30 missing, last bar 12-01): early December still re-asks November.
+    assert build.taiex_months(dt.date(2026, 12, 2), full, dt.date(2026, 12, 1), 3) == ["2026-11", "2026-12"]
+    # Mid-month with a complete previous month: only the current month.
+    assert build.taiex_months(dt.date(2026, 12, 15), {**full, "2026-12": 10}, dt.date(2026, 12, 14), 3) == ["2026-12"]
+    # A thin month is always filled.
+    assert "2026-10" in build.taiex_months(dt.date(2026, 12, 15), {**full, "2026-10": 9}, dt.date(2026, 12, 14), 3)

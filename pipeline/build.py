@@ -478,6 +478,23 @@ def _fetch_index(ix: dict, intraday: dict) -> pd.DataFrame:
     return df
 
 
+def taiex_months(today: dt.date, have: dict[str, int], last_bar: dt.date | None, back: int) -> list[str]:
+    """Months of official TAIEX bars to request this run.
+
+    Always the current month; any month holding fewer than 15 bars; every month from the
+    stored history's last bar onward (a run that starts in a new month still collects the
+    previous month's final sessions); and, in the first ten days of a month, the previous
+    month again. Without the last two rules 2026-11-30 was never fetched: November already
+    had 15 bars, and the next run was on 2026-12-01. TAIEX dates define the trading-day
+    list, so that one gap also left out the day's flows, margin and stock prices.
+    """
+    this_month = today.strftime("%Y-%m")
+    prev_month = (today.replace(day=1) - dt.timedelta(days=1)).strftime("%Y-%m")
+    since = last_bar.strftime("%Y-%m") if last_bar else this_month
+    return [m for m in months_between(today.replace(day=1) - dt.timedelta(days=30 * back), today)
+            if m == this_month or have.get(m, 0) < 15 or m >= since or (today.day <= 10 and m == prev_month)]
+
+
 def _fetch_taiex(ix: dict) -> pd.DataFrame:
     sym = ix["symbol"]
     # TAIEX: stored history + official monthly OHLC tables for the months since the last bar.
@@ -488,12 +505,9 @@ def _fetch_taiex(ix: dict) -> pd.DataFrame:
         if y is not None:
             old = with_older_history(old, y)
             DEEP[sym] = True
-    # Ask only for months the store does not already hold in full (always the current one).
     back = 7 if QUICK else CFG["taiex_months"]
-    have = old.index.strftime("%Y-%m").value_counts() if len(old) else {}
-    this_month = today.strftime("%Y-%m")
-    months = [m for m in months_between(today.replace(day=1) - dt.timedelta(days=30 * back), today)
-              if m == this_month or have.get(m, 0) < 15]
+    have = dict(old.index.strftime("%Y-%m").value_counts()) if len(old) else {}
+    months = taiex_months(today, have, old.index[-1].date() if len(old) else None, back)
     got = twse.fetch_days(months, twse.taiex_month, "TAIEX", log)
     rows = [r for m in sorted(got) for r in got[m]]
     new = pd.DataFrame([{"open": o, "high": h, "low": l, "close": c, "volume": 0.0} for _, o, h, l, c in rows],

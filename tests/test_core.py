@@ -1712,3 +1712,14 @@ def test_taiex_months_refetch_the_previous_month_at_a_month_turn():
     assert build.taiex_months(dt.date(2026, 12, 15), {**full, "2026-12": 10}, dt.date(2026, 12, 14), 3) == ["2026-12"]
     # A thin month is always filled.
     assert "2026-10" in build.taiex_months(dt.date(2026, 12, 15), {**full, "2026-10": 9}, dt.date(2026, 12, 14), 3)
+
+
+def test_otc_days_needed_fills_one_stocks_recent_gap():
+    window = [f"2026-11-{d:02d}" for d in (20, 23, 24, 25, 26, 27, 30)]
+    held = {c: set(window) for c in "ABCDEFGHIJ"}
+    held["A"] = set(window) - {"2026-11-25", "2026-11-26"}       # one stock missing two days
+    cover = {d: sum(d in h for h in held.values()) for d in window}
+    assert build.otc_days_needed(window, held, cover) == ["2026-11-25", "2026-11-26"]
+    assert build.otc_days_needed(window, held, cover, recent=2) == []   # older than the recent window: left alone
+    full = {c: set(window) for c in "ABCDEFGHIJ"}
+    assert build.otc_days_needed(window, full, {d: 10 for d in window}) == []

@@ -739,6 +739,17 @@ def otc_latest_day(trading_days: list[str]) -> dict:
     return next(iter(got.values()))
 
 
+def otc_days_needed(window: list[str], held: dict[str, set], cover: dict[str, int], recent: int = 20) -> list[str]:
+    """Days whose TPEx table must be read: any day most stored stocks lack, plus any of the last
+    `recent` sessions that even one stock lacks. The second rule closes gaps such as 3293 missing
+    2026-11-25/26 while the rest of the universe had them: one table covers every OTC stock, and a
+    day already in the local cache costs no request.
+    """
+    tail = set(window[-recent:])
+    return [d for d in window if cover.get(d, 0) < 0.8 * len(held)
+            or (d in tail and any(d not in days for days in held.values()))]
+
+
 def update_otc_prices(trading_days: list[str], codes: list[str], actions: dict) -> dict[str, pd.DataFrame]:
     """OTC price store in charts/<code>_TWO.json, built from TPEx's daily all-securities tables.
 
@@ -750,7 +761,7 @@ def update_otc_prices(trading_days: list[str], codes: list[str], actions: dict) 
     have = {d for c, (f, _) in stored.items() for d in f.index.strftime("%Y-%m-%d")}
     window = trading_days[-(30 if QUICK else 260):]
     cover = {d: sum(d in set(f.index.strftime("%Y-%m-%d")) for f, _ in stored.values()) for d in window} if have else {}
-    need = [d for d in window if cover.get(d, 0) < 0.8 * len(codes)]
+    need = otc_days_needed(window, {c: set(f.index.strftime("%Y-%m-%d")) for c, (f, _) in stored.items()}, cover)
     cached = [d for d in need if (OTC_CACHE / f"{d}.json").exists()]
     todo = [d for d in reversed(need) if d not in cached][:260 if not have else 60]
     tables = {d: read_json(OTC_CACHE / f"{d}.json", {}) for d in cached}

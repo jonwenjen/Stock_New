@@ -97,6 +97,20 @@ def carried(name: str, how: str) -> None:
             return
 
 
+def fred_fallback(name: str, fbs: list[tuple]) -> None:
+    """One card's FRED series came from a fallback (prices.fred_remembered): the Treasury's own copy
+    counts as covered; a remembered older copy is still a failure, with what is on screen said."""
+    for s in reversed(SOURCES):
+        if s["name"] == name and s["ok"]:
+            err = fbs[0][2]
+            notes = "；".join(dict.fromkeys(n for _k, n, _e in fbs))
+            if all(k == "covered" for k, _n, _e in fbs):
+                s.update({"fb": notes, "note": f"{notes}（原來源：{err}）"})
+            else:
+                s.update({"ok": False, "note": f"{err}；{notes}"})
+            return
+
+
 def retry(fn, attempts: int = 3, wait: float = 8.0):
     """For endpoints that occasionally answer 200 with an empty or truncated body."""
     for i in range(attempts):
@@ -2866,6 +2880,14 @@ def build_leading(frames: dict, tframes: dict, stocks: list[str], meta: dict, fl
     cards, series, extra = [], {}, {"sbl": None, "options": None, "regime": None, "liq_full": None}
     dv = derivs or {}
     fb_used: dict[str, str] = {}  # source name -> alternative that covered it
+    fred_fb: dict[str, list] = {}  # source name -> FRED fallbacks used for it [(kind, note, error)]
+
+    def fred(sid: str, src: str, signed: bool = False, alt=None) -> pd.Series:
+        df, fb = prices.fred_remembered(sid, DATA / "history" / "fred", signed, alt, today)
+        if fb:
+            fred_fb.setdefault(f"領先指標：{src}", []).append(fb)
+        return df["close"]
+
     ev: dict[str, tuple[pd.Series, int]] = {}  # card key -> (daily history of what it shows, +1 if higher reads bullish)
 
     def dseries(key: str) -> pd.Series:
@@ -2900,11 +2922,12 @@ def build_leading(frames: dict, tframes: dict, stocks: list[str], meta: dict, fl
                            + f"資料日 {c.index[-1]:%m/%d}（Fed 公布有數日落差）。", -1 if weak else 1, c.tail(60)))
 
     def real_yield():
-        ry = prices.fred_daily("DFII10")["close"]
+        ry = fred("DFII10", "FRED 美國 10 年期實質殖利率", True, prices.treasury_real)
         ev["real"] = (ry.diff(20), -1)
         chg = float(ry.iloc[-1] - ry.iloc[-21])
         cards.append(_card("real", "美國 10 年期實質殖利率", f"{ry.iloc[-1]:.2f}%", f"20 日 {chg:+.2f} 個百分點",
-                           "實質利率上升會壓縮成長股評價，下降則有利科技股與新興市場資金流入。",
+                           "實質利率上升會壓縮成長股評價，下降則有利科技股與新興市場資金流入。"
+                           f"資料日 {ry.index[-1]:%m/%d}。",
                            -1 if chg > 0.05 else 1 if chg < -0.05 else 0, ry.tail(60)))
 
     def vix_term():
@@ -3023,8 +3046,7 @@ def build_leading(frames: dict, tframes: dict, stocks: list[str], meta: dict, fl
                            -1 if (chg or 0) > 0.03 else 1 if (chg or 0) < -0.03 else 0))
 
     def liq():
-        nl = leading.net_liquidity(prices.fred_daily("WALCL")["close"], prices.fred_daily("WTREGEN")["close"],
-                                   prices.fred_daily("RRPONTSYD")["close"])
+        nl = leading.net_liquidity(*(fred(k, "FRED Fed 淨流動性") for k in ("WALCL", "WTREGEN", "RRPONTSYD")))
         now, c4, c13 = float(nl.iloc[-1]), float(nl.iloc[-1] / nl.iloc[-5] - 1), float(nl.iloc[-1] / nl.iloc[-14] - 1)
         extra["liq_full"] = nl
         series["net_liq"] = dated(nl, 260)
@@ -3056,17 +3078,18 @@ def build_leading(frames: dict, tframes: dict, stocks: list[str], meta: dict, fl
                            1 if r5 >= 0.01 else -1 if r5 <= -0.01 else 0, ratio.tail(60)))
 
     def curve():
-        yc = prices.fred_daily("T10Y2Y")["close"]
+        yc = fred("T10Y2Y", "FRED 美債殖利率曲線", True, prices.treasury_spread)
         ev["curve"] = (yc, 1)
         now, chg = float(yc.iloc[-1]), float(yc.iloc[-1] - yc.iloc[-21])
         cards.append(_card("curve", "美債殖利率曲線（10 年 − 2 年）", f"{now:+.2f} 個百分點", f"20 日 {chg:+.2f}",
                            ("倒掛：短率高於長率，歷史上常領先景氣衰退一年左右。" if now < 0 else
                             "曲線為正斜率。" + ("近期快速變陡，若是因為短率下跌（市場押注降息），常出現在景氣轉弱初期。"
-                                           if chg >= 0.25 else "變化不大，沒有明顯的景氣訊號。")),
+                                           if chg >= 0.25 else "變化不大，沒有明顯的景氣訊號。"))
+                           + f"資料日 {yc.index[-1]:%m/%d}。",
                            -1 if now < 0 else 0, yc.tail(120)))
 
     def credit():
-        oas = prices.fred_daily("BAMLH0A0HYM2")["close"]
+        oas = fred("BAMLH0A0HYM2", "FRED 高收益債利差與半導體相對強弱")
         ratio = (frames["SOXX"]["close"] / frames["SPY"]["close"]).dropna()
         rg = leading.risk_regime(oas, ratio)
         extra["regime"] = rg
@@ -3193,6 +3216,8 @@ def build_leading(frames: dict, tframes: dict, stocks: list[str], meta: dict, fl
         safe(f"領先指標：{name}", fn, None, url)
     for name, how in fb_used.items():
         covered(name, how)
+    for name, fbs in fred_fb.items():
+        fred_fallback(name, fbs)
     if extra["sbl"] is None:  # keep last run's tables on screen, marked as old, rather than an empty panel
         prev = read_json(DATA / "flows.json", {}).get("sbl")
         if prev:

@@ -15,6 +15,7 @@ from __future__ import annotations
 import datetime as dt
 import io
 import re
+from pathlib import Path
 from urllib.parse import quote
 from zoneinfo import ZoneInfo
 
@@ -107,17 +108,63 @@ def intraday_5m(raw: list[dict], scale: float = 1.0) -> list[list]:
 
 
 # ----------------------------- FRED ----------------------------- #
-def fred_daily(series_id: str) -> pd.DataFrame:
-    """Close-only series; OHLC are all set to the published value."""
-    txt = http.get_text("https://fred.stlouisfed.org/graph/fredgraph.csv", params={"id": series_id}, retries=2)
-    df = pd.read_csv(io.StringIO(txt))
+def parse_fred(text: str, signed: bool = False) -> pd.DataFrame:
+    """fredgraph.csv -> close-only frame. `signed` keeps zero and negative values (spreads, real
+    yields); prices and index levels drop them like every other feed."""
+    df = pd.read_csv(io.StringIO(text))
     df.columns = ["date", "close"]
     df["close"] = pd.to_numeric(df["close"], errors="coerce")
-    df = df.dropna().set_index(pd.to_datetime(df.dropna()["date"]))
+    df = df.dropna()
+    df = df.set_index(pd.to_datetime(df["date"]))[["close"]]
+    if not signed:
+        return _close_only(df.index, df["close"])
     for c in ("open", "high", "low"):
         df[c] = df["close"]
     df["volume"] = 0.0
-    return _finish(df)
+    return df[~df.index.duplicated(keep="last")].sort_index()[COLS]
+
+
+def fred_daily(series_id: str, signed: bool = False) -> pd.DataFrame:
+    """Close-only series; OHLC are all set to the published value."""
+    txt = http.get_text("https://fred.stlouisfed.org/graph/fredgraph.csv", params={"id": series_id}, retries=2)
+    return parse_fred(txt, signed)
+
+
+FRED_STORE_FROM = "2005-01-01"  # older rows add size, not information, to the cards and their evidence grades
+FRED_MAX_AGE = 30  # days: a remembered copy older than this is not shown
+
+
+def fred_remembered(series_id: str, store: Path, signed: bool = False, alt=None,
+                    today: dt.date | None = None, fetch=None) -> tuple[pd.DataFrame, tuple | None]:
+    """A FRED macro series that survives FRED refusing a run.
+
+    Every answer is kept in `store` (one CSV per series). When FRED fails: `alt()` - the original
+    publisher's own copy (the Treasury for yields) - laid over the kept history; else the kept copy
+    itself when it is no more than FRED_MAX_AGE days old. Returns (frame, None) when FRED answered,
+    or (frame, (kind, note, error)) with kind "covered" (same data from elsewhere) or "carried" (older data).
+    """
+    path = store / f"{series_id}.csv"
+    old = None
+    if path.exists():
+        f = pd.read_csv(path, index_col=0, parse_dates=True)
+        old = f.assign(open=f["close"], high=f["close"], low=f["close"], volume=0.0)[COLS]
+    try:
+        df = (fetch or fred_daily)(series_id, signed)
+    except Exception as e:  # noqa: BLE001 - FRED refuses in any way; the fallbacks decide
+        err = str(e)[:80]
+        if alt is not None:
+            try:
+                return merge(old, alt()), ("covered", "改用美國財政部原始資料（FRED 的資料即由此複製）", err)
+            except Exception:  # noqa: BLE001
+                pass
+        today = today or dt.date.today()
+        if old is not None and len(old) and (today - old.index[-1].date()).days <= FRED_MAX_AGE:
+            return old, ("carried", f"畫面沿用上次存下的資料（至 {old.index[-1]:%m/%d}）", err)
+        raise
+    store.mkdir(parents=True, exist_ok=True)
+    keep = merge(old, df)
+    keep[keep.index >= FRED_STORE_FROM][["close"]].to_csv(path, index_label="date", float_format="%.4f")
+    return df, None
 
 
 # ----------------------------- Yahoo (optional) ----------------------------- #
@@ -290,17 +337,41 @@ def parse_treasury(text: str, column: str = "10 Yr") -> pd.DataFrame:
     return _close_only(pd.to_datetime(df["Date"], format="%m/%d/%Y"), df[column])
 
 
-def treasury_yield(column: str = "10 Yr", today: dt.date | None = None) -> pd.DataFrame:
-    """U.S. Treasury's own daily yield curve (the source FRED's DGS series copy), this year and last."""
+def treasury_table(curve: str = "daily_treasury_yield_curve", today: dt.date | None = None) -> pd.DataFrame:
+    """One Treasury rate table (par or real yield curve), this year and last, as a dated frame of maturities."""
     year = (today or dt.date.today()).year
     parts = []
     for y in (year - 1, year):
         txt = http.get_text(f"https://home.treasury.gov/resource-center/data-chart-center/interest-rates/"
                             f"daily-treasury-rates.csv/{y}/all",
-                            params={"type": "daily_treasury_yield_curve", "field_tdr_date_value": y,
-                                    "_format": "csv"}, retries=1)
-        parts.append(parse_treasury(txt, column))
-    return merge(*parts)
+                            params={"type": curve, "field_tdr_date_value": y, "_format": "csv"}, retries=1)
+        df = pd.read_csv(io.StringIO(txt))
+        parts.append(df.set_index(pd.to_datetime(df.pop("Date"), format="%m/%d/%Y")))
+    t = pd.concat(parts)
+    t.columns = [c.strip().upper() for c in t.columns]  # the real-yield file writes "10 YR", the par one "10 Yr"
+    return t[~t.index.duplicated(keep="last")].sort_index()
+
+
+def treasury_yield(column: str = "10 Yr", today: dt.date | None = None) -> pd.DataFrame:
+    """U.S. Treasury's own daily yield curve (the source FRED's DGS series copy), this year and last."""
+    t = treasury_table(today=today)
+    return _close_only(t.index, t[column.upper()])
+
+
+def _signed(s: pd.Series) -> pd.DataFrame:
+    s = pd.to_numeric(s, errors="coerce").dropna()
+    return pd.DataFrame({"open": s, "high": s, "low": s, "close": s, "volume": 0.0}, index=s.index)[COLS]
+
+
+def treasury_spread(long: str = "10 YR", short: str = "2 YR") -> pd.DataFrame:
+    """Par-yield spread from the Treasury's own table - what FRED's T10Y2Y copies (can be negative)."""
+    t = treasury_table()
+    return _signed((pd.to_numeric(t[long], errors="coerce") - pd.to_numeric(t[short], errors="coerce")).round(4))
+
+
+def treasury_real(column: str = "10 YR") -> pd.DataFrame:
+    """Treasury real (TIPS) par yield - what FRED's DFII10 copies (can be negative)."""
+    return _signed(treasury_table("daily_treasury_real_yield_curve")[column])
 
 
 def parse_bot_rates(text: str, today: dt.date | None = None) -> pd.DataFrame:

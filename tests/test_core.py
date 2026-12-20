@@ -1501,6 +1501,40 @@ def test_source_fallback_labels(monkeypatch):
     assert b["ok"] and b["fb"] and "Expecting value" in b["note"]
 
 
+def test_fred_keeps_negative_spreads_only_when_signed():
+    text = "observation_date,T10Y2Y\n2023-06-01,-0.75\n2023-06-02,.\n2026-12-18,0.62\n"
+    assert list(prices.parse_fred(text, signed=True)["close"]) == [-0.75, 0.62]
+    assert list(prices.parse_fred(text)["close"]) == [0.62]   # a price or index level is never <= 0
+
+
+def test_fred_remembered_falls_back_honestly(tmp_path):
+    day = dt.date(2026, 12, 18)
+    ok = lambda sid, signed: prices.parse_fred("d,v\n2026-12-16,1.5\n2026-12-17,-0.2\n", signed)  # noqa: E731
+
+    def refused(sid, signed):
+        raise RuntimeError("HTTP 403 for fredgraph.csv")
+
+    df, fb = prices.fred_remembered("X", tmp_path, True, today=day, fetch=ok)
+    assert fb is None and (tmp_path / "X.csv").exists() and df["close"].iloc[-1] == -0.2
+    df, fb = prices.fred_remembered("X", tmp_path, True, today=day, fetch=refused)       # the kept copy
+    assert fb[0] == "carried" and "12/17" in fb[1] and "403" in fb[2] and df["close"].iloc[-1] == -0.2
+    tre = lambda: prices._signed(pd.Series([0.3], index=[pd.Timestamp("2026-12-18")]))  # noqa: E731
+    df, fb = prices.fred_remembered("X", tmp_path, True, alt=tre, today=day, fetch=refused)
+    assert fb[0] == "covered" and len(df) == 3 and df["close"].iloc[-1] == 0.3          # laid over the history
+    with pytest.raises(RuntimeError):                                                  # too old to show
+        prices.fred_remembered("X", tmp_path, True, today=dt.date(2027, 3, 1), fetch=refused)
+
+
+def test_fred_fallback_labels(monkeypatch):
+    monkeypatch.setattr(build, "SOURCES", [{"name": "A", "ok": True, "url": "", "note": ""},
+                                           {"name": "B", "ok": True, "url": "", "note": ""}])
+    build.fred_fallback("A", [("covered", "改用美國財政部原始資料", "HTTP 403")])
+    build.fred_fallback("B", [("carried", "畫面沿用上次存下的資料（至 12/17）", "HTTP 403")] * 2)
+    a, b = build.SOURCES
+    assert a["ok"] and a["fb"] and "403" in a["note"]
+    assert not b["ok"] and b["note"] == "HTTP 403；畫面沿用上次存下的資料（至 12/17）"
+
+
 def test_last_dividend_rebuilds_cash_per_share():
     from pipeline import build
     idx = pd.bdate_range("2026-01-05", periods=200)
